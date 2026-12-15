@@ -21,13 +21,13 @@ Répondre à : **"Quelles cryptos ont un comportement anormal en ce moment, et l
 ## Stack technique
 
 - **Python 3.11** : requests, pandas, pyarrow, tenacity, pytest
-- **DuckDB** local (1 fichier `cryptopulse.duckdb`, schémas bronze/silver/gold)
-- **MotherDuck** en production (token via `MOTHERDUCK_TOKEN`)
+- **DuckDB** local (`data/duckdb/dev.duckdb`, schémas `bronze` / `test_seeds` / `reference` / `silver` / `gold` / `ml`)
+- **MotherDuck** en production (base `md:cryptopulse`, token via `MOTHERDUCK_TOKEN`)
 - **dbt-duckdb** pour les couches Silver et Gold
-- **GitHub Actions** : cron ingestion 15 min + CI dbt build sur Pull Request
-- **Streamlit + Plotly** : dashboard 4 pages
-- **scikit-learn** : détection d'anomalies
-- **Docker Compose** : lancement local unifié
+- **GitHub Actions** : 4 workflows (`ingest.yml`, `dbt_prod.yml`, `ml_scoring.yml`, `ci.yml`)
+- **Streamlit + Plotly** : dashboard 4 pages + accueil
+- **scikit-learn** : détection d'anomalies (`zscore_v2`, `iforest_v2`)
+- **Docker Compose** : lancement local du dashboard Streamlit (`APP_MODE=local`)
 
 ---
 
@@ -37,7 +37,7 @@ Répondre à : **"Quelles cryptos ont un comportement anormal en ce moment, et l
 - Tables : `raw_markets`, `raw_fear_greed`
 - Stratégie : **append-only**, données brutes jamais modifiées
 - Colonnes système : `ingested_at` (timestamp UTC), `source_url`
-- Idempotence : chaque run insère un nouveau lot identifié par `ingested_at`
+- Idempotence : `INSERT INTO ... ON CONFLICT DO NOTHING` sur la clé primaire (`(coin_id, last_updated)` pour `raw_markets`, `fg_timestamp` pour `raw_fear_greed`)
 
 ### Silver (staging)
 - Tables : `stg_markets`, `stg_fear_greed`
@@ -46,7 +46,7 @@ Répondre à : **"Quelles cryptos ont un comportement anormal en ce moment, et l
 
 ### Gold (analytics)
 - Dimensions + faits + agrégats + marts
-- Matérialisation dbt : **table** ou **incremental** selon la taille
+- Matérialisation dbt : **`table`** pour `dim_coin`, `dim_date`, `fact_prices`, `agg_hourly`, `agg_daily`, `mart_volatility`, `mart_correlation`, `mart_sentiment` ; **`view`** pour `mart_anomalies` et `mart_anomaly_events` (lecture directe de `ml.anomaly_scores` sans écrasement lors de `dbt build`). Aucun modèle Gold n'est en `incremental`.
 
 ---
 
@@ -56,19 +56,20 @@ Répondre à : **"Quelles cryptos ont un comportement anormal en ce moment, et l
 
 | Table | Grain | Clé naturelle | Clé surrogate |
 |---|---|---|---|
-| `raw_markets` | 1 appel API × 1 coin | `coin_id + ingested_at` | — |
-| `raw_fear_greed` | 1 appel API × 1 jour | `value_date + ingested_at` | — |
-| `stg_markets` | 1 coin × 1 relevé (last_updated) | `coin_id + last_updated` | — |
-| `stg_fear_greed` | 1 jour | `value_date` | — |
-| `dim_coin` | 1 coin | `coin_id` | `coin_sk` (hash MD5) |
-| `dim_date` | 1 jour | `date_day` | — |
+| `raw_markets` | 1 coin × 1 relevé (`last_updated`) | `coin_id + last_updated` (`PRIMARY KEY`) | — |
+| `raw_fear_greed` | 1 relevé quotidien | `fg_timestamp` (`PRIMARY KEY`) | — |
+| `stg_markets` | 1 coin × 1 relevé (`last_updated`) | `coin_id + last_updated` | — |
+| `stg_fear_greed` | 1 jour | `value_date` (dédupliqué sur `fg_timestamp`) | — |
+| `dim_coin` | 1 coin | `coin_id` | — *(clé surrogate `coin_sk` supprimée)* |
+| `dim_date` | 1 jour | `date_key` | — |
 | `fact_prices` | 1 coin × 1 relevé | `coin_id + last_updated` | `price_sk` (hash MD5) |
-| `agg_hourly` | 1 coin × 1 heure | `coin_id + hour` | — |
-| `agg_daily` | 1 coin × 1 jour | `coin_id + date_day` | — |
-| `mart_volatility` | 1 coin × 1 jour | `coin_id + date_day` | — |
-| `mart_correlation` | 1 coin × 1 jour | `coin_id + date_day` | — |
-| `mart_sentiment` | 1 jour | `value_date` | — |
-| `mart_anomalies` | 1 coin × 1 relevé | `coin_id + last_updated` | — |
+| `agg_hourly` | 1 coin × 1 heure UTC | `coin_id + hour_utc` | — |
+| `agg_daily` | 1 coin × 1 jour UTC | `coin_id + date_key` | — |
+| `mart_volatility` | 1 coin × 1 jour UTC | `coin_id + date_key` | — |
+| `mart_correlation` | 1 coin (`≠ bitcoin`) × 1 jour UTC | `coin_id + date_key` | — |
+| `mart_sentiment` | 1 jour UTC | `value_date` | — |
+| `mart_anomalies` | 1 coin × 1 relevé × 1 modèle | `coin_id + last_updated + model_name` | — |
+| `mart_anomaly_events` | 1 créneau 15 min × 1 modèle | `bucket_time + model_name` | — |
 
 ### Pourquoi `coin_id + last_updated` comme clé de déduplication ?
 `last_updated` est le timestamp fourni par CoinGecko pour chaque relevé. Deux appels
@@ -130,7 +131,7 @@ de requête MotherDuck devient perceptible, passer à `incremental` sur `(coin_i
 #### Convention TIMESTAMP UTC explicite
 Bronze stocke `last_updated` en `TIMESTAMPTZ` (UTC interne, affichage local).
 Silver le convertit en `TIMESTAMP` naïf via `AT TIME ZONE 'UTC'` (pour `raw_markets`)
-et `to_timestamp(fg_timestamp)::TIMESTAMP` (pour `raw_fear_greed`).
+et `to_timestamp(fg_timestamp) AT TIME ZONE 'UTC'` (pour `raw_fear_greed`).
 Convention documentée : **tout `TIMESTAMP` sans fuseau dans ce projet = UTC**.
 Raison : les fonctions de fenêtrage DuckDB (`DATE_TRUNC`, `DATE_DIFF`) opèrent
 plus predictivement sur des `TIMESTAMP` naïfs homogènes que sur des `TIMESTAMPTZ`
@@ -150,8 +151,7 @@ Aucune valeur numérique NULL n'est remplacée silencieusement par 0.
 - Un 0 serait une donnée invalide (prix de marché ne peut pas être exactement 0).
 
 #### CI dbt build sans token
-Les seeds `raw_markets.csv` et `raw_fear_greed.csv` (20 lignes, 1 doublon, 1 NULL)
-alimentent un DuckDB temporaire `/tmp/ci.duckdb` en CI. Aucun secret MotherDuck requis.
+Les seeds de test (`raw_markets.csv` : `859` lignes ; `raw_fear_greed.csv` : `6` lignes) et le seed de référence `stablecoins.csv` alimentent `data/duckdb/dev.duckdb` en CI (`--target local`, via `profiles.ci.yml`). Aucun secret MotherDuck requis.
 
 ---
 
@@ -193,7 +193,7 @@ Le cron `*/15 * * * *` de GitHub Actions ne garantit pas une périodicité stric
 - Même lorsqu'un run est planifié, une mise en file d'attente de 5 à 30 minutes est courante.
 
 **Décision d'architecture :**
-- **Déclencheur externe principal** : Utilisation d'un ordonnanceur externe dédié (ex. `cron-job.org`) qui appelle l'API GitHub (`POST /repos/{owner}/{repo}/actions/workflows/ingest.yml/dispatches`) toutes les 15 minutes via `workflow_dispatch`. Les requêtes `workflow_dispatch` sont traitées en temps réel par GitHub Actions sans être soumises aux délais de l'ordonnanceur interne.
+- **Déclencheur externe principal** : Utilisation d'un ordonnanceur externe dédié (ex. `cron-job.org`) qui appelle l'API GitHub (`POST /repos/{owner}/{repo}/actions/workflows/ingest.yml/dispatches`) toutes les 15 minutes via `workflow_dispatch`. En production, cette bascule a permis d'observer **4 relevés par heure depuis le 11/11** (moyenne mesurée de `4.07` relevés/heure sur `784` heures dans `bronze.raw_markets`), contre 3 à 6 relevés par jour avec le cron GitHub seul.
 - **Cron GitHub Actions gardé en secours** : La directive `schedule: - cron: "*/15 * * * *"` est maintenue dans `ingest.yml` comme solution de secours (fallback) si le service externe rencontre une indisponibilité.
 - **Surveillance de fraîcheur** : Les seuils dbt (`warn_after: 45 min`, `error_after: 90 min`) et le script `scripts/check_freshness.py` permettent d'alerter rapidement sur toute rupture de cadence.
 
@@ -237,13 +237,14 @@ MotherDuck (lot nouveau → N ; lot déjà présent → 0).
   - Remplacement de la moyenne et de l'écart-type par la **Médiane et la MAD normalisée** ($1.4826 \times \text{MAD}$).
   - Plancher d'échelle sur le rendement ($\sigma_{\text{floor}} = 0.20\%$) : neutralise le micro-bruit des stablecoins (Taux d'alerte Tether/DAI = 0.0%) tout en détectant avec certitude les dépegs réels ($|r| > 0.8\%$).
   - Remplacement du volume cumulé par la **variation instantanée de volume (log-ratio)** $\Delta \ln(V_t) = \ln(V_t / V_{t-1})$ avec plancher d'échelle 0.10.
-  - Seuil absolu $|z| > 4.0$ calibré pour obtenir un taux d'alerte réaliste d'environ **1.97% à 2.03%** sur les jours complets stabilisés.
+  - Seuil absolu $|z| > 4.0$ issu d'un calibrage non indépendant sur les journées complètes des 12 et 13/11/2026, donnant un taux d'alerte mesuré d'environ **1.97% à 2.03%** sur ces deux journées (non représentatif d'autres régimes de marché).
 - **`iforest_v2` (Features locales stationnaires)** :
   - Entraînement sur features locales à pas court : `return_pct`, `spread_1h_pct` et `vol_log_ratio`.
   - Exclusion des features macro 24h (`spread_24h_pct` et volume cumulé) qui induisaient des dérives de régime d'un jour sur l'autre et faussaient l'inférence out-of-sample.
-  - Contamination ajustée à $0.015$ (1.5%) produisant un taux d'alerte out-of-sample d'environ **1.98% à 3.0%** sur jours complets.
+  - Contamination ajustée à $0.015$ (1.5%) par calibrage non indépendant sur les journées des 12 et 13/11/2026, produisant un taux d'alerte out-of-sample d'environ **1.98% à 3.0%** sur ces journées (taux sensible aux changements de régime).
 
 #### Benchmark synthétique `v2` mesuré (`python -m ml.evaluate`, `seed=42`)
+Les hyperparamètres testés ci-dessous proviennent du calibrage non indépendant sur les 12–13/11/2026 et sont évalués sur anomalies synthétiques uniquement :
 - `zscore_v2 (threshold=4.0)` : $\times 2$ (`P=66.7%`, `R=18.2%`, `F1=28.6%`), $\times 3$ (`P=66.7%`, `R=54.5%`, `F1=60.0%`), $\times 5$ (`P=71.4%`, `R=90.9%`, `F1=80.0%`).
 - `iforest_v2 (contam=0.015)` : $\times 2$ (`P=14.3%`, `R=18.2%`, `F1=16.0%`), $\times 3$ (`P=16.7%`, `R=27.3%`, `F1=20.7%`), $\times 5$ (`P=23.3%`, `R=63.6%`, `F1=34.1%`).
 
