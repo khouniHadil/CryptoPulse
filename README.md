@@ -286,17 +286,6 @@ cd dbt_project && dbt docs serve --profiles-dir . --port 8080
 # Docker Compose (dashboard en mode local uniquement, volume ./data monté en lecture seule)
 docker compose up --build
 ```
-
----
-
-## À propos de moi / Travaillons ensemble
-
-Je suis **[Nom]**, **AI Engineer** — ce dépôt illustre ma pratique sur la couche données et analytique qui soutient les systèmes d'IA : ingestion fiable, modélisation dbt testée, observabilité et mise à disposition BI sécurisée.
-
-- **GitHub** : `[GitHub]`
-- **LinkedIn** : `[LinkedIn]`
-- **E-mail** : `[e-mail]`
-
 ---
 
 ## 📄 Licence
