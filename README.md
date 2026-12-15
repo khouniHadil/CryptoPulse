@@ -230,13 +230,7 @@ docker compose up --build
 
 ---
 
-## À propos de moi / Travaillons ensemble
-
-Je suis **[Nom]**, **AI Engineer** — ce dépôt illustre ma pratique sur la couche données et analytique qui soutient les systèmes d'IA : ingestion fiable, modélisation dbt testée, observabilité et mise à disposition BI sécurisée.
-
-- **GitHub** : `[GitHub]`
-- **LinkedIn** : `[LinkedIn]`
-- **E-mail** : `[e-mail]`
+## Travaillons ensemble
 
 **Ce que je peux réaliser pour votre équipe :**
 - Pipelines d'ingestion API/fichiers idempotents avec gestion des reprises et stockage analytique (DuckDB, MotherDuck).
