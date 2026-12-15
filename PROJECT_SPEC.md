@@ -216,14 +216,14 @@ MotherDuck (lot nouveau → N ; lot déjà présent → 0).
 
 #### Ordonnancement et concurrence
 - **Déclenchement externe horaire** : `dbt_prod.yml` est déclenché toutes les heures via webhook `workflow_dispatch` (ou cron interne de secours `0 * * * *`).
-- **Concurrence partagée** : `group: motherduck-prod` (avec `cancel-in-progress: false`) est partagé entre `ingest.yml` et `dbt_prod.yml`. Si une ingestion de 15 min survient pendant qu'un dbt build (2-3 min) s'exécute, le runner la met en file d'attente sans l'annuler, évitant tout conflit de session ou contention DDL/DML sur MotherDuck.
+- **Concurrence partagée** : `group: motherduck-prod` (avec `cancel-in-progress: false`) est partagé entre `ingest.yml` et `dbt_prod.yml`. Si une ingestion de 15 min survient pendant qu'un `dbt build` s'exécute, le runner la met en file d'attente sans l'annuler, évitant tout conflit de session ou contention DDL/DML sur MotherDuck.
 - **Ordre d'exécution dbt en prod** : `dbt build` s'exécute avant `dbt source freshness`. Cela permet de mettre à jour les tables Silver et Gold avec l'ensemble des données Bronze déjà en base même si un retard temporaire d'ingestion est survenu. Le contrôle de fraîcheur final lève une alerte (échec du job) en cas d'`ERROR STALE` sans pénaliser les données analytics.
 
 #### Coûts GitHub Actions & Statut Public du Dépôt
 - **Le dépôt doit impérativement rester public** : GitHub offre les minutes de runners standard **illimitées et gratuites** pour les dépôts publics.
 - Sur un dépôt privé, le quota gratuit de 2 000 min/mois de GitHub Free serait largement dépassé :
-  - Ingestion (96 runs/j) : ~25 s par run, facturé 1 min arrondie = **2 880 min/mois**.
-  - dbt Transformation (24 runs/j) : facturé à la minute arrondie (*durée réelle à mesurer au premier run*).
+  - Ingestion (96 runs/j × 30 jours) = **2 880 exécutions/mois** (chaque run étant facturé au minimum 1 minute arrondie sur GitHub Free privé).
+  - dbt Transformation (24 runs/j) : facturé à la minute arrondie.
 
 ### 5. Modélisation et Calibration ML v2 (Détection d'anomalies)
 
@@ -242,6 +242,10 @@ MotherDuck (lot nouveau → N ; lot déjà présent → 0).
   - Entraînement sur features locales à pas court : `return_pct`, `spread_1h_pct` et `vol_log_ratio`.
   - Exclusion des features macro 24h (`spread_24h_pct` et volume cumulé) qui induisaient des dérives de régime d'un jour sur l'autre et faussaient l'inférence out-of-sample.
   - Contamination ajustée à $0.015$ (1.5%) produisant un taux d'alerte out-of-sample d'environ **1.98% à 3.0%** sur jours complets.
+
+#### Benchmark synthétique `v2` mesuré (`python -m ml.evaluate`, `seed=42`)
+- `zscore_v2 (threshold=4.0)` : $\times 2$ (`P=66.7%`, `R=18.2%`, `F1=28.6%`), $\times 3$ (`P=66.7%`, `R=54.5%`, `F1=60.0%`), $\times 5$ (`P=71.4%`, `R=90.9%`, `F1=80.0%`).
+- `iforest_v2 (contam=0.015)` : $\times 2$ (`P=14.3%`, `R=18.2%`, `F1=16.0%`), $\times 3$ (`P=16.7%`, `R=27.3%`, `F1=20.7%`), $\times 5$ (`P=23.3%`, `R=63.6%`, `F1=34.1%`).
 
 ### 6. Architecture Dashboard Streamlit (Phase 6)
 
@@ -269,4 +273,4 @@ Les corrélations ou volatilités non définies explicitent les seuils dbt réel
 | 4b | dbt build en CI (Silver + Gold prêts) | ✅ |
 | 5 | Détection d'anomalies (z-score + IForest) | ✅ |
 | 6 | Dashboard Streamlit 4 pages | ✅ |
-| 7 | Finition publication (Docker Compose local, dbt docs, README final, licence MIT) | ✅ |
+| 7 | Finition publication (Docker Compose local, dbt docs, README portfolio, licence MIT, audit secrets) | ✅ |

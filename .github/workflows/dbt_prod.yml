@@ -19,10 +19,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -39,8 +39,8 @@ jobs:
           RAW_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
         run: |
           set +x
-          # Retire seulement \r, \n et espaces en début/fin, et guillemets englobants
-          CLEAN_TOKEN=$(printf '%s' "$RAW_TOKEN" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'"'"']//' -e 's/["'"'"']$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          # Retire espaces, retours ligne (\r/\n) et guillemets en début/fin
+          CLEAN_TOKEN=$(printf '%s' "$RAW_TOKEN" | sed -e 's/^[[:space:]"'\'']*//' -e 's/[[:space:]"'\'']*$//')
           printf '::add-mask::%s\n' "$CLEAN_TOKEN"
           printf 'MOTHERDUCK_TOKEN=%s\n' "$CLEAN_TOKEN" >> "$GITHUB_ENV"
           if [ -z "$CLEAN_TOKEN" ]; then

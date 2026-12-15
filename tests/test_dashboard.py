@@ -31,7 +31,13 @@ from app.components import (
     get_freshness_status,
     normalize_base_100,
 )
-from app.db import fetch_freshness_timestamps, get_bronze_raw_markets_table, query_df
+from app.db import (
+    DatabaseConfigurationError,
+    fetch_freshness_timestamps,
+    get_bronze_raw_markets_table,
+    get_connection,
+    query_df,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "app"
@@ -217,6 +223,22 @@ def test_freshness_local_vs_prod_and_missing_vs_stale(monkeypatch):
     assert len(warnings) == 1
     assert "table absente" in warnings[0].lower()
     assert "CatalogException" not in warnings[0]
+
+
+def test_no_silent_fallback_without_app_mode_local_and_token(monkeypatch):
+    """Sans APP_MODE=local et sans token MotherDuck, l'app lève une erreur claire sans repli."""
+    monkeypatch.delenv("APP_MODE", raising=False)
+    monkeypatch.delenv("MOTHERDUCK_TOKEN", raising=False)
+    monkeypatch.delenv("MOTHERDUCK_READ_TOKEN", raising=False)
+    monkeypatch.setattr("app.db.st.secrets", {})
+    get_connection.clear()
+
+    with pytest.raises(DatabaseConfigurationError) as exc_info:
+        get_connection()
+
+    msg = str(exc_info.value)
+    assert "MOTHERDUCK_TOKEN" in msg
+    assert "APP_MODE=local" in msg
 
 
 # ── 4. Formatage strict des NULL (jamais 0) ───────────────────────────────────

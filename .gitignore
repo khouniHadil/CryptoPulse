@@ -25,6 +25,8 @@ ENV/
 # ── Données locales (jamais versionnées) ────────────────────────────────────
 data/bronze/*.parquet
 data/duckdb/*.duckdb
+*.duckdb
+*.duckdb.wal
 
 # ── Secrets ─────────────────────────────────────────────────────────────────
 .env
