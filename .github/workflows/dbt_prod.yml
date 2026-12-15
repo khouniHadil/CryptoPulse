@@ -1,0 +1,98 @@
+name: dbt Prod Transformation
+
+on:
+  schedule:
+    - cron: "0 * * * *"   # Déclencheur de secours : toutes les heures à H+00
+  workflow_dispatch:        # Déclencheur principal : externe (cron-job.org) ou manuel
+
+concurrency:
+  group: motherduck-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  dbt-prod:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-dbt.txt
+
+      - name: Install dbt dependencies
+        run: pip install -r requirements-dbt.txt
+
+      - name: Setup CI dbt profile
+        run: cp dbt_project/profiles.ci.yml dbt_project/profiles.yml
+
+      - name: Prepare MotherDuck token
+        env:
+          RAW_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
+        run: |
+          set +x
+          # Retire seulement \r, \n et espaces en début/fin, et guillemets englobants
+          CLEAN_TOKEN=$(printf '%s' "$RAW_TOKEN" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'"'"']//' -e 's/["'"'"']$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          printf '::add-mask::%s\n' "$CLEAN_TOKEN"
+          printf 'MOTHERDUCK_TOKEN=%s\n' "$CLEAN_TOKEN" >> "$GITHUB_ENV"
+          if [ -z "$CLEAN_TOKEN" ]; then
+            echo "ERROR: MOTHERDUCK_TOKEN is empty after stripping" >&2
+            exit 1
+          fi
+
+      - name: Verify token format (sanitized)
+        run: |
+          python - <<'EOF'
+          import os, sys
+          token = os.environ.get("MOTHERDUCK_TOKEN", "")
+          assert token, "Token must not be empty"
+          assert not token.endswith(("\n", "\r", " ")), "Token must not end with whitespace/newline"
+          assert not token.startswith(("'", '"')) and not token.endswith(("'", '"')), "Token must not have enclosing quotes"
+          print("[OK] Token sanitized successfully.")
+          EOF
+
+      - name: dbt deps
+        working-directory: dbt_project
+        run: dbt deps --profiles-dir .
+
+      - name: Init ML table (prod)
+        env:
+          MOTHERDUCK_TOKEN: ${{ env.MOTHERDUCK_TOKEN }}
+        run: python ml/init_tables.py --target prod
+
+      # ── Seed de référence (stablecoins) ─────────────────────────────────────
+      # Charge la table de référence reference.stablecoins sur MotherDuck prod.
+      # Les seeds de test synthétiques (test_seeds) restent exclus sur target prod.
+      - name: dbt seed reference (stablecoins)
+        working-directory: dbt_project
+        env:
+          MOTHERDUCK_TOKEN: ${{ env.MOTHERDUCK_TOKEN }}
+        run: dbt seed --select stablecoins --target prod --profiles-dir .
+
+      # ── 1. dbt build (prioritaire) ──────────────────────────────────────────
+      # Construit Silver et Gold pour mettre à jour les marts avec toutes les
+      # données Bronze disponibles, même si la dernière ingestion a du retard.
+      - name: dbt build (prod)
+        working-directory: dbt_project
+        env:
+          MOTHERDUCK_TOKEN: ${{ env.MOTHERDUCK_TOKEN }}
+        run: dbt build --target prod --profiles-dir . --exclude resource_type:seed
+
+      # ── 2. dbt source freshness (contrôle final) ────────────────────────────
+      # S'exécute même si dbt build a échoué (if: always()).
+      # Échoue en cas d'ERROR (alerte GitHub Actions), sans avoir bloqué le build.
+      - name: dbt source freshness (prod)
+        if: always()
+        working-directory: dbt_project
+        env:
+          MOTHERDUCK_TOKEN: ${{ env.MOTHERDUCK_TOKEN }}
+        run: dbt source freshness --target prod --profiles-dir .
+

@@ -1,0 +1,169 @@
+version: 2
+
+models:
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # stg_markets
+  # Grain : 1 coin × 1 relevé CoinGecko (last_updated UTC)
+  # Clé naturelle : coin_id + last_updated
+  # ─────────────────────────────────────────────────────────────────────────────
+  - name: stg_markets
+    description: >
+      Marchés crypto nettoyés et dédupliqués depuis bronze.raw_markets.
+      Une ligne = un coin pour un relevé CoinGecko (last_updated unique).
+      Les NULL numériques sont conservés tels quels (pas de remplacement par 0).
+      last_updated est en TIMESTAMP UTC naïf (convention documentée).
+
+    # Test de clé composée au niveau du modèle
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - coin_id
+            - last_updated
+
+    columns:
+      - name: coin_id
+        description: >
+          Identifiant unique CoinGecko (ex: "bitcoin", "ethereum").
+          Clé primaire partielle — ne doit jamais être NULL.
+        data_tests:
+          - not_null
+
+      - name: last_updated
+        description: >
+          Timestamp UTC (TIMESTAMP sans fuseau) du dernier relevé CoinGecko.
+          Converti depuis TIMESTAMPTZ bronze.raw_markets.last_updated
+          via AT TIME ZONE 'UTC'. Convention : TIMESTAMP naïf = toujours UTC.
+          Clé primaire partielle — ne doit jamais être NULL.
+        data_tests:
+          - not_null
+
+      - name: symbol
+        description: >
+          Symbole ticker (ex: "btc", "eth"). Extrait de raw_data->>'symbol'.
+          NULL si absent de la réponse API (rare).
+
+      - name: name
+        description: >
+          Nom complet (ex: "Bitcoin"). Extrait de raw_data->>'name'.
+          NULL si absent de la réponse API (rare).
+
+      - name: current_price
+        description: >
+          Prix actuel en USD. Extrait de raw_data->>'current_price'.
+          NULL si l'API retourne null — jamais remplacé par 0.
+          Un prix de 0 est une donnée invalide (token sans cotation visible != prix nul).
+          Seul NULL est toléré pour les tokens sans cotation.
+        data_tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+              config:
+                severity: error
+
+      - name: market_cap
+        description: >
+          Capitalisation boursière en USD. NULL permis (tokens non classés).
+        data_tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: true
+
+      - name: market_cap_rank
+        description: >
+          Rang par market cap (1 = Bitcoin). BIGINT. NULL si non classé.
+
+      - name: total_volume
+        description: >
+          Volume d'échange sur 24h en USD. NULL permis.
+        data_tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: true
+
+      - name: high_24h
+        description: Prix le plus haut sur 24h en USD. NULL permis.
+
+      - name: low_24h
+        description: Prix le plus bas sur 24h en USD. NULL permis.
+
+      - name: price_change_pct_24h
+        description: >
+          Variation du prix en % sur 24h. NULL pour les tokens trop récents
+          (pas encore 24h de cotation). Peut être négatif.
+
+      - name: circulating_supply
+        description: >
+          Nombre de tokens en circulation. DOUBLE (grands entiers possibles).
+          NULL si inconnu de CoinGecko.
+
+      - name: ath
+        description: All-Time High en USD. DOUBLE. NULL permis.
+
+      - name: ingested_at
+        description: >
+          Timestamp UTC d'ingestion (TIMESTAMPTZ Bronze conservé pour traçabilité).
+          Permet de remonter au lot Bronze exact ayant produit cette ligne Silver.
+        data_tests:
+          - not_null
+
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # stg_fear_greed
+  # Grain : 1 jour (value_date UTC)
+  # Clé naturelle : value_date
+  # ─────────────────────────────────────────────────────────────────────────────
+  - name: stg_fear_greed
+    description: >
+      Score Fear & Greed quotidien, nettoyé et dédupliqué depuis bronze.raw_fear_greed.
+      Une ligne = un jour (value_date UTC).
+      fg_timestamp (Unix secondes) converti en TIMESTAMP UTC via
+      to_timestamp() AT TIME ZONE 'UTC' (pas ::TIMESTAMP qui applique le fuseau local).
+
+    columns:
+      - name: value_date
+        description: >
+          Date UTC du relevé Fear & Greed (clé naturelle de grain quotidien).
+          Extraite via CAST(to_timestamp(fg_timestamp) AT TIME ZONE 'UTC' AS DATE).
+        data_tests:
+          - not_null
+          - unique
+
+      - name: fg_timestamp_utc
+        description: >
+          Timestamp UTC (TIMESTAMP sans fuseau) converti depuis fg_timestamp (Unix secondes)
+          via to_timestamp() AT TIME ZONE 'UTC'. Toujours minuit UTC pour Alternative.me.
+          Convention identique a stg_markets : TIMESTAMP naif = toujours UTC.
+        data_tests:
+          - not_null
+
+      - name: value
+        description: >
+          Score Fear & Greed de 0 (Extreme Fear) a 100 (Extreme Greed). INTEGER.
+          Ne doit jamais etre NULL (l'API retourne toujours une valeur).
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 100
+              inclusive: true
+
+      - name: value_classification
+        description: >
+          Label textuel correspondant au score.
+          Valeurs attendues : Extreme Fear, Fear, Neutral, Greed, Extreme Greed.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values:
+                - Extreme Fear
+                - Fear
+                - Neutral
+                - Greed
+                - Extreme Greed
+
+      - name: ingested_at
+        description: >
+          Timestamp UTC d'ingestion (traçabilité Bronze -> Silver).
+        data_tests:
+          - not_null

@@ -1,0 +1,104 @@
+name: cryptopulse
+version: "1.0.0"
+config-version: 2
+
+# Le profil à utiliser (défini dans profiles.yml)
+profile: cryptopulse
+
+# Chemins dbt standard
+model-paths: ["models"]
+seed-paths:  ["seeds"]
+test-paths:  ["tests"]
+analysis-paths: ["analyses"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+# ── Matérialisations par défaut par couche ────────────────────────────────────
+# Silver : view (toujours fraîche, pas de stockage redondant)
+# Gold   : table (performances de lecture pour le dashboard)
+# mart_anomalies : view (lit ml.anomaly_scores sans DDL sur la source)
+models:
+  cryptopulse:
+    silver:
+      +materialized: view
+      +schema: silver
+    gold:
+      +materialized: table
+      +schema: gold
+      mart_anomalies:
+        +materialized: view    # VIEW sur ml.anomaly_scores → dbt build ne touche pas aux données
+
+# ── Seeds (fixtures CI / local) ───────────────────────────────────────────────
+# Schéma dédié 'test_seeds' — jamais bronze, jamais prod.
+#
+# Pourquoi test_seeds et pas bronze ?
+#   - Les seeds sont des fixtures synthétiques pour tests locaux uniquement.
+#   - Un schéma dédié évite tout risque de pollution accidentelle du bronze prod.
+#   - En local, scripts/dbt_run.py injecte --vars '{"bronze_schema":"test_seeds"}'
+#     pour que les sources Silver/Gold lisent depuis test_seeds.raw_markets.
+#   - En prod : enabled=false → aucun seed listé par `dbt ls --target prod`.
+#
+# Preuve de lecture locale (Silver/Gold lisent bien les seeds) :
+#   sources.yml définit la source bronze avec schema="{{ var('bronze_schema','bronze') }}"
+#   → en local  : résout vers test_seeds.raw_markets (seeds chargés ici)
+#   → en prod   : résout vers bronze.raw_markets (tables réelles)
+seeds:
+  cryptopulse:
+    # ── Seeds de test synthétiques (local uniquement) ─────────────────────────
+    raw_markets:
+      +schema: test_seeds
+      +enabled: "{{ target.name == 'local' }}"
+      +column_types:
+        coin_id:      VARCHAR
+        last_updated: TIMESTAMPTZ
+        raw_data:     VARCHAR
+        ingested_at:  TIMESTAMPTZ
+        source_url:   VARCHAR
+    raw_fear_greed:
+      +schema: test_seeds
+      +enabled: "{{ target.name == 'local' }}"
+      +column_types:
+        fg_timestamp: BIGINT
+        raw_data:     VARCHAR
+        ingested_at:  TIMESTAMPTZ
+        source_url:   VARCHAR
+    # ── Seed de référence (versionné, activé sur dev/local ET prod) ───────────
+    stablecoins:
+      +schema: reference
+      +enabled: true
+      +column_types:
+        coin_id:   VARCHAR
+        symbol:    VARCHAR
+        name:      VARCHAR
+        category:  VARCHAR
+        is_stable: BOOLEAN
+
+# ── Variables globales ────────────────────────────────────────────────────────
+vars:
+  # Schéma source Bronze (overridé en 'test_seeds' pour la cible local)
+  bronze_schema: bronze
+
+  # Seuil de gap : rendement NULL si l'écart entre deux relevés du même coin
+  # dépasse cette valeur (en minutes). Trou > 45 min = données discontinues.
+  max_gap_minutes: 45
+
+  # Seuils de volatilité (STDDEV des rendements) : nombre minimal d'observations
+  # exigé ; en dessous, NULL est retourné plutôt qu'une valeur trompeuse.
+  # 24 h × 4 obs/h × 50 % = 48 (moitié d'une journée)
+  # 7 j × 24 h × 2 obs/h  = 336 (fenêtre 7j raisonnable)
+  min_obs_vol_24h: 48
+  min_obs_vol_7d:  336
+
+  # Seuil de corrélation (nombre d'heures communes bitcoin + coin cible) :
+  # 84 = 7 jours × 24 h × 50 % → au moins la moitié de la fenêtre doit être présente.
+  min_obs_corr: 84
+
+  # Relevés attendus par période (4 par heure à 15 min, 96 par jour)
+  expected_obs_per_hour: 4
+  expected_obs_per_day:  96
+
+  # Nombre de jours de lookback pour les agrégats glissants (dashboard)
+  lookback_days: 30

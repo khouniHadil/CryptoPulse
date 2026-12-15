@@ -1,0 +1,3 @@
+# Dossier Bronze – données Parquet brutes (développement local uniquement)
+# En production (GitHub Actions), les données sont écrites directement dans MotherDuck.
+# Ce dossier est ignoré par git (voir .gitignore).

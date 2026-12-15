@@ -1,0 +1,66 @@
+name: CI – Lint & Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        # Installe requirements.txt complet (ruff, pytest, duckdb==1.5.6, dbt-duckdb==1.8.3, etc.)
+        run: pip install -r requirements.txt
+
+      - name: Lint (ruff check)
+        run: python -m ruff check .
+
+      - name: Format check (ruff format)
+        run: python -m ruff format --check .
+
+      # ── Préparation dbt Local (sans secret, DuckDB éphémère dev.duckdb) ──────
+      # Profil CI versionné sans secret, target: local
+      # 1. Copie du profil CI
+      # 2. Initialisation de la table source ml.anomaly_scores
+      # 3. Installation des packages dbt (dbt_utils)
+      # 4. Chargement des seeds (test_seeds) en premier pour éviter les race conditions de tests
+      # 5. Compilation et tests dbt (Silver + Gold)
+      # 6. Pytest (qui valide l'ensemble des couches, y compris test_dbt_gold)
+      - name: Setup CI dbt profile
+        run: cp dbt_project/profiles.ci.yml dbt_project/profiles.yml
+
+      - name: Init ML table (local DuckDB)
+        run: python ml/init_tables.py
+
+      - name: dbt deps
+        working-directory: dbt_project
+        run: dbt deps --profiles-dir .
+
+      - name: dbt seed (fixtures CSV -> test_seeds)
+        working-directory: dbt_project
+        run: dbt seed --target local --profiles-dir .
+
+      - name: dbt build (local / Silver + Gold + tests)
+        working-directory: dbt_project
+        run: |
+          dbt build --target local --profiles-dir . --vars '{"bronze_schema": "test_seeds"}'
+
+      - name: Pytest (tests unitaires et intégration locale)
+        run: python -m pytest -q --tb=short

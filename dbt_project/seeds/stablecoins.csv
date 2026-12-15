@@ -1,0 +1,14 @@
+coin_id,symbol,name,category,is_stable
+tether,usdt,Tether,fiat_backed,true
+usd-coin,usdc,USD Coin,fiat_backed,true
+dai,dai,Dai,crypto_backed,true
+first-digital-usd,fdusd,First Digital USD,fiat_backed,true
+ethena-usde,usde,Ethena USDe,synthetic_dollar,true
+ethena-staked-usde,susde,Ethena Staked USDe,yield_bearing,true
+paypal-usd,pyusd,PayPal USD,fiat_backed,true
+usdd,usdd,USDD,algorithmic,true
+true-usd,tusd,TrueUSD,fiat_backed,true
+frax,frax,Frax,fractional_algorithmic,true
+ondo-us-dollar-yield,usdy,Ondo US Dollar Yield,yield_bearing,true
+hashnote-usyc,usyc,Hashnote US Yield Coin,yield_bearing,true
+

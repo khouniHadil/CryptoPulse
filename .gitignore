@@ -1,0 +1,58 @@
+# ── Python ──────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+parts/
+var/
+sdist/
+develop-eggs/
+.installed.cfg
+lib/
+lib64/
+*.so
+.venv/
+venv/
+env/
+ENV/
+
+# ── Données locales (jamais versionnées) ────────────────────────────────────
+data/bronze/*.parquet
+data/duckdb/*.duckdb
+
+# ── Secrets ─────────────────────────────────────────────────────────────────
+.env
+*.env
+
+# ── dbt ─────────────────────────────────────────────────────────────────────
+dbt_project/target/
+dbt_project/logs/
+dbt_project/.dbt/
+dbt_project/dbt_packages/
+dbt_project/.user.yml
+# profiles.yml réel (on versionne profiles.yml.example)
+dbt_project/profiles.yml
+
+# ── Outils ──────────────────────────────────────────────────────────────────
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.DS_Store
+Thumbs.db
+*.log
+
+# ── IDE ─────────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Streamlit secrets (never commit)
+.streamlit/secrets.toml
+

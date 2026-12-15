@@ -1,0 +1,120 @@
+version: 2
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Sources – fichier centralisé (Silver + Gold lisent d'ici)
+#
+# Source bronze :
+#   schema="{{ var('bronze_schema','bronze') }}" est rendu par Jinja au moment
+#   de la compilation dbt. En local, scripts/dbt_run.py injecte
+#   --vars '{"bronze_schema":"test_seeds"}' → résout vers test_seeds.raw_markets.
+#   En prod (target != local), bronze_schema = 'bronze' (valeur par défaut du var).
+#
+# Source ml :
+#   ml.anomaly_scores est créée hors dbt (ml/init_tables.py).
+#   dbt ne la gère pas (mart_anomalies est une VIEW dessus).
+# ─────────────────────────────────────────────────────────────────────────────
+
+sources:
+
+  # ── Bronze – données brutes CoinGecko + Alternative.me ────────────────────
+  - name: bronze
+    schema: "{{ 'test_seeds' if target.name == 'local' and var('bronze_schema', 'bronze') == 'bronze' else var('bronze_schema', 'bronze') }}"
+    description: >
+      Couche Bronze – données brutes, append-only, jamais modifiées.
+      En local (target=local) : résout vers test_seeds (seeds CSV synthétiques).
+      En prod (target=prod)   : résout vers bronze (tables réelles MotherDuck).
+
+    freshness:
+      warn_after:  { count: 45, period: minute }
+      error_after: { count: 90, period: minute }
+    loaded_at_field: ingested_at
+
+    tables:
+
+      # ── Marchés CoinGecko ──────────────────────────────────────────────────
+      - name: raw_markets
+        description: >
+          Prix, volume, market cap et variations des top 50 cryptos.
+          Ingéré toutes les 15 min depuis l'API CoinGecko /coins/markets.
+        freshness:
+          warn_after:  { count: 45, period: minute }
+          error_after: { count: 90, period: minute }
+        columns:
+          - name: coin_id
+            description: 'Identifiant unique CoinGecko (ex : "bitcoin", "ethereum")'
+            data_tests:
+              - not_null
+          - name: last_updated
+            description: >
+              Timestamp UTC (TIMESTAMPTZ) du dernier relevé CoinGecko.
+              Utilisé directement par stg_markets (pas depuis raw_data JSON).
+            data_tests:
+              - not_null
+          - name: ingested_at
+            description: Timestamp UTC de l'ingestion (horloge du runner)
+            data_tests:
+              - not_null
+          - name: source_url
+            description: URL exacte appelée lors de l'ingestion
+            data_tests:
+              - not_null
+
+      # ── Fear & Greed Index ──────────────────────────────────────────────────
+      - name: raw_fear_greed
+        description: >
+          Score quotidien de peur/avidité du marché crypto (0 = Extreme Fear,
+          100 = Extreme Greed). Source : Alternative.me Fear & Greed Index.
+          Ingéré 1 fois par jour.
+        freshness:
+          warn_after:  { count: 25, period: hour }
+          error_after: { count: 48, period: hour }
+        columns:
+          - name: fg_timestamp
+            description: Timestamp Unix en secondes (entier). Clé de grain quotidien.
+            data_tests:
+              - not_null
+          - name: raw_data
+            description: Charge utile JSON brute retournée par l'API Alternative.me.
+            data_tests:
+              - not_null
+          - name: ingested_at
+            description: Timestamp UTC de l'ingestion
+            data_tests:
+              - not_null
+          - name: source_url
+            description: URL exacte appelée lors de l'ingestion
+            data_tests:
+              - not_null
+
+  # ── ML – tables gérées hors dbt ─────────────────────────────────────────────
+  - name: ml
+    schema: ml
+    description: >
+      Tables créées et alimentées hors dbt (ml/init_tables.py + Phase 5).
+      dbt déclare ces tables comme sources pour construire la lineage,
+      mais ne les crée jamais (CREATE TABLE IF NOT EXISTS dans init_tables.py).
+      Un `dbt build` ne supprime pas les scores : mart_anomalies est une VIEW
+      SELECT sur ml.anomaly_scores, sans aucun DDL sur la table source.
+
+    tables:
+      - name: anomaly_scores
+        description: >
+          Scores d'anomalie calculés par les modèles Phase 5 (z-score + Isolation Forest).
+          Alimenté par ml/anomaly_detection.py. Table persistante, non gérée par dbt.
+          Colonnes : coin_id, last_updated, zscore_return, zscore_volume,
+                     is_anomaly, model_name, scored_at.
+        columns:
+          - name: coin_id
+            description: Identifiant CoinGecko du coin scoré.
+          - name: last_updated
+            description: Timestamp UTC du relevé scoré (FK vers fact_prices).
+          - name: zscore_return
+            description: Z-score du rendement (fenêtre 24h glissante).
+          - name: zscore_volume
+            description: Z-score du volume (fenêtre 24h glissante).
+          - name: is_anomaly
+            description: 'TRUE si au moins une méthode détecte une anomalie.'
+          - name: model_name
+            description: 'Nom du modèle : "zscore" | "isolation_forest"'
+          - name: scored_at
+            description: Timestamp UTC de l'exécution du scoring.

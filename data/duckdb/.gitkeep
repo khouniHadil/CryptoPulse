@@ -1,0 +1,2 @@
+# Dossier DuckDB – fichier de base de données local (développement uniquement)
+# Le fichier cryptopulse.duckdb est ignoré par git (voir .gitignore).

@@ -1,0 +1,60 @@
+name: ML Anomaly Scoring (Production)
+
+on:
+  schedule:
+    - cron: "15 */2 * * *"   # Déclencheur de secours : toutes les 2h à H+15 (décalé après dbt)
+  workflow_dispatch:         # Déclencheur principal : externe (cron-job.org) ou manuel
+
+concurrency:
+  group: motherduck-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ml-scoring:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-ml.txt
+
+      - name: Install ML dependencies
+        run: pip install -r requirements-ml.txt
+
+      - name: Prepare MotherDuck token
+        env:
+          RAW_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
+        run: |
+          set +x
+          CLEAN_TOKEN=$(printf '%s' "$RAW_TOKEN" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^["'"'"']//' -e 's/["'"'"']$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          printf '::add-mask::%s\n' "$CLEAN_TOKEN"
+          printf 'MOTHERDUCK_TOKEN=%s\n' "$CLEAN_TOKEN" >> "$GITHUB_ENV"
+          if [ -z "$CLEAN_TOKEN" ]; then
+            echo "ERROR: MOTHERDUCK_TOKEN is empty after stripping" >&2
+            exit 1
+          fi
+
+      - name: Verify token format (sanitized)
+        run: |
+          python - <<'EOF'
+          import os, sys
+          token = os.environ.get("MOTHERDUCK_TOKEN", "")
+          assert token, "Token must not be empty"
+          assert not token.endswith(("\n", "\r", " ")), "Token must not end with whitespace/newline"
+          assert not token.startswith(("'", '"')) and not token.endswith(("'", '"')), "Token must not have enclosing quotes"
+          print("[OK] Token sanitized successfully.")
+          EOF
+
+      - name: Run ML anomaly scoring (prod)
+        run: python -m ml.run --target prod --yes
+

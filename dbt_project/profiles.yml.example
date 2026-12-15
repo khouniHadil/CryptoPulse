@@ -1,0 +1,35 @@
+# profiles.yml.example – CryptoPulse
+# ─────────────────────────────────────────────────────────────────────────────
+# USAGE :
+#   1. Copie ce fichier en profiles.yml dans ce même dossier.
+#   2. Ne commite JAMAIS profiles.yml (il est dans .gitignore).
+#   3. Choisir l'environnement cible via la variable DBT_TARGET (dev ou prod).
+#
+# En CI (GitHub Actions), le fichier est généré à la volée par le workflow
+# à partir des GitHub Secrets (MOTHERDUCK_TOKEN).
+# ─────────────────────────────────────────────────────────────────────────────
+
+cryptopulse:
+  target: dev   # cible par défaut : environnement local
+
+  outputs:
+
+    # ── Développement local : DuckDB fichier ──────────────────────────────
+    dev:
+      type: duckdb
+      # DUCKDB_PATH est défini dans .env (ex: data/duckdb/cryptopulse.duckdb en
+      # chemin absolu, ou md:cryptopulse pour MotherDuck).
+      # NE PAS utiliser de chemin relatif : dbt le résout depuis le répertoire
+      # de travail courant (là où la commande est lancée), pas depuis dbt_project/.
+      path: "{{ env_var('DUCKDB_PATH') }}"
+      threads: 4
+
+    # ── Production : MotherDuck (DuckDB cloud) ────────────────────────────
+    # Active cette cible avec : dbt run --target prod
+    # ou en définissant DBT_TARGET=prod dans l'environnement CI.
+    prod:
+      type: duckdb
+      # md: préfixe = MotherDuck ; le token est lu depuis la variable d'env
+      path: "md:cryptopulse"
+      token: "{{ env_var('MOTHERDUCK_TOKEN') }}"
+      threads: 4

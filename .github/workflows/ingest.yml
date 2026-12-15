@@ -1,0 +1,45 @@
+name: Bronze Ingestion
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # toutes les 15 min (GitHub peut retarder de 5-15 min)
+  workflow_dispatch:          # déclenchement manuel
+
+# Un seul run à la fois ; si un run est déjà en cours, le nouveau attend.
+# cancel-in-progress: false garantit que le run en cours n'est jamais annulé.
+# Partagé avec dbt_prod.yml pour sérialiser les accès à MotherDuck.
+concurrency:
+  group: motherduck-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ingest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-ingest.txt
+
+      - name: Install ingestion dependencies
+        # duckdb==1.5.6 épinglé : version exacte exigée par MotherDuck.
+        # On n'installe pas dbt, ML ni dashboard (inutiles en ingestion).
+        run: pip install -r requirements-ingest.txt
+
+      - name: Run ingestion → MotherDuck
+        env:
+          MOTHERDUCK_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
+          DUCKDB_PATH: "md:cryptopulse"
+          PARQUET_ENABLED: "false"
+        run: python -m ingestion.run
+        # Le job passe au rouge si run.py retourne un code non nul (exit 1).

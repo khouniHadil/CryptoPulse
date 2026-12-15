@@ -1,0 +1,8 @@
+# ── CryptoPulse ML Scoring Dependencies ─────────────────────────────────────
+# Dépendances légères et épinglées pour le job CI/CD ml_scoring.yml (ml/run.py)
+duckdb==1.5.6
+pandas==2.2.3
+pyarrow==17.0.0
+numpy==1.26.4
+scikit-learn==1.5.2
+

@@ -1,0 +1,384 @@
+version: 2
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Schema Gold – Modèles dimensionnels, agrégats et marts analytiques
+# ─────────────────────────────────────────────────────────────────────────────
+
+models:
+
+  # ── Dimension Coin ─────────────────────────────────────────────────────────
+  - name: dim_coin
+    description: >
+      Dimension stable des cryptomonnaies suivies (SCD type 1).
+      Grain : 1 ligne par coin_id.
+    columns:
+      - name: coin_id
+        description: 'Identifiant unique et immuable du coin (ex : bitcoin, ethereum).'
+        data_tests:
+          - unique
+          - not_null
+      - name: symbol
+        description: 'Symbole boursier (ex : btc, eth).'
+        data_tests:
+          - not_null
+      - name: name
+        description: 'Nom complet de la cryptomonnaie (ex : Bitcoin, Ethereum).'
+        data_tests:
+          - not_null
+
+  # ── Dimension Date ─────────────────────────────────────────────────────────
+  - name: dim_date
+    description: >
+      Dimension calendrier continue générée par dbt_utils.date_spine.
+      Grain : 1 ligne par jour.
+    columns:
+      - name: date_key
+        description: 'Clé de date au format DATE (YYYY-MM-DD).'
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: 'Année civile (ex : 2025).'
+        data_tests:
+          - not_null
+      - name: month
+        description: 'Mois de l''année (1 à 12).'
+        data_tests:
+          - not_null
+      - name: day
+        description: 'Jour du mois (1 à 31).'
+        data_tests:
+          - not_null
+      - name: day_of_week
+        description: >
+          Numéro de jour ISO 8601 (ISODOW) : 1 = lundi, 7 = dimanche.
+          Exemple testé : 2025-01-15 (mercredi) -> 3.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4, 5, 6, 7]
+      - name: is_weekend
+        description: >
+          Indicateur booléen de fin de semaine : TRUE pour samedi (6) et dimanche (7),
+          FALSE pour lundi à vendredi (1 à 5). Règle : day_of_week >= 6.
+        data_tests:
+          - not_null
+
+  # ── Fact Prices ────────────────────────────────────────────────────────────
+  - name: fact_prices
+    description: >
+      Table de faits des relevés de marché (15 min).
+      Grain : 1 coin x 1 relevé CoinGecko (coin_id + last_updated).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - coin_id
+            - last_updated
+    columns:
+      - name: price_sk
+        description: 'Clé surrogate MD5 stable calculée sur (coin_id, last_updated).'
+        data_tests:
+          - unique
+          - not_null
+      - name: coin_id
+        description: 'Clé étrangère vers dim_coin.'
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('dim_coin')
+              field: coin_id
+      - name: date_key
+        description: 'Clé étrangère vers dim_date (DATE UTC).'
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+      - name: last_updated
+        description: 'Timestamp UTC naïf du relevé.'
+        data_tests:
+          - not_null
+      - name: gap_minutes
+        description: >
+          Écart en minutes avec le relevé précédent du même coin.
+          NULL pour le premier relevé du coin.
+      - name: current_price
+        description: 'Prix spot en USD.'
+        data_tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+              severity: error
+      - name: return_pct
+        description: >
+          Rendement close-to-close exprimé en pourcentage (%) :
+          (current_price - prev_price) / prev_price * 100.0.
+          NULL pour le premier relevé du coin, si prev_price = 0,
+          ou si gap_minutes > max_gap_minutes (discontinuité > 45 min).
+          Un rendement de 0.0% est valide (stagnation).
+
+  # ── Agrégat Horaire ────────────────────────────────────────────────────────
+  - name: agg_hourly
+    description: >
+      Agrégat horaire OHLCV par coin.
+      Grain : 1 coin x 1 heure UTC (coin_id + hour_utc).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - coin_id
+            - hour_utc
+    columns:
+      - name: coin_id
+        description: 'Clé étrangère vers dim_coin.'
+        data_tests:
+          - not_null
+      - name: hour_utc
+        description: 'Troncature à l''heure UTC (DATE_TRUNC hour).'
+        data_tests:
+          - not_null
+      - name: return_pct
+        description: >
+          Rendement horaire close-to-close exprimé en pourcentage (%) :
+          (close_price - prev_close_price) / prev_close_price * 100.0.
+          NULL si l'heure précédente est absente ou si close_price est nul.
+      - name: n_records
+        description: >
+          Nombre total de relevés ingérés sur l'heure (y compris prix NULL).
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 1
+      - name: is_complete
+        description: >
+          TRUE si la période est échue (MAX(last_updated) global >= hour_utc + 1h)
+          ET n_records >= CEIL(expected_obs_per_hour * 0.8) (4 sur 4 attendus).
+        data_tests:
+          - not_null
+
+  # ── Agrégat Journalier ─────────────────────────────────────────────────────
+  - name: agg_daily
+    description: >
+      Agrégat journalier OHLCV par coin.
+      Grain : 1 coin x 1 jour UTC (coin_id + date_key).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - coin_id
+            - date_key
+    columns:
+      - name: coin_id
+        description: 'Clé étrangère vers dim_coin.'
+        data_tests:
+          - not_null
+      - name: date_key
+        description: >
+          Clé de date UTC vers dim_date. Représente la date de calcul arrêtée en fin de journée UTC.
+          Pour la volatilité 7j, date_key est la borne supérieure de la fenêtre glissante [date_key - 6, date_key].
+        data_tests:
+          - not_null
+      - name: return_pct
+        description: >
+          Rendement journalier close-to-close exprimé en pourcentage (%) :
+          (close_price - prev_close_price) / prev_close_price * 100.0.
+          NULL si le jour précédent est absent ou si close_price est nul.
+      - name: n_records
+        description: >
+          Nombre total de relevés ingérés sur la journée (y compris prix NULL).
+          Vérifié par réconciliation exacte avec fact_prices.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 1
+      - name: is_complete
+        description: >
+          TRUE si la journée est terminée (MAX(last_updated) global >= date_key + 1 jour)
+          ET n_records >= CEIL(expected_obs_per_day * 0.8) (>= 77 sur 96 attendus).
+        data_tests:
+          - not_null
+
+  # ── Mart Volatilité ────────────────────────────────────────────────────────
+  - name: mart_volatility
+    description: >
+      Mart analytique de volatilité par coin et par jour.
+      Grain : 1 coin x 1 jour UTC (coin_id + date_key).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - coin_id
+            - date_key
+    columns:
+      - name: coin_id
+        description: 'Clé étrangère vers dim_coin.'
+        data_tests:
+          - not_null
+      - name: date_key
+        description: >
+          Clé de date UTC vers dim_date. Représente la date de calcul arrêtée en fin de journée UTC.
+          Pour la volatilité 7j, date_key est la borne supérieure de la fenêtre glissante [date_key - 6, date_key].
+        data_tests:
+          - not_null
+      - name: vol_24h
+        description: >
+          Volatilité sur 24h exprimée en pourcentage (%) : écart-type échantillon
+          (STDDEV_SAMP) des rendements 15 min du jour J.
+          NULL si n_obs_24h < min_obs_vol_24h (seuil dbt = 48).
+      - name: vol_7d
+        description: >
+          Volatilité sur 7 jours glissants exprimée en pourcentage (%) :
+          écart-type échantillon (STDDEV_SAMP) des rendements 15 min des 7 derniers jours [J-6, J].
+          NULL si n_obs_7d < min_obs_vol_7d (seuil dbt = 336).
+      - name: n_obs_24h
+        description: >
+          Nombre d'observations utilisées pour vol_24h.
+          Ne compte QUE les rendements (return_pct) non NULL.
+      - name: n_obs_7d
+        description: >
+          Nombre d'observations utilisées pour vol_7d.
+          Ne compte QUE les rendements (return_pct) non NULL.
+      - name: rank_vol_24h
+        description: 'Rang décroissant de volatilité 24h par date (1 = le plus volatile).'
+      - name: rank_vol_7d
+        description: 'Rang décroissant de volatilité 7j par date (1 = le plus volatile).'
+
+  # ── Mart Corrélation ───────────────────────────────────────────────────────
+  - name: mart_correlation
+    description: >
+      Mart analytique de corrélation avec Bitcoin sur 7 jours glissants.
+      Grain : 1 coin x 1 jour UTC (coin_id != 'bitcoin' + date_key).
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - coin_id
+            - date_key
+    columns:
+      - name: coin_id
+        description: 'Clé du coin analysé (bitcoin exclu car corr(btc, btc) = 1.0 par définition).'
+        data_tests:
+          - not_null
+      - name: date_key
+        description: >
+          Clé de date UTC vers dim_date. Représente la date de calcul arrêtée en fin de journée UTC.
+          Pour la volatilité 7j, date_key est la borne supérieure de la fenêtre glissante [date_key - 6, date_key].
+        data_tests:
+          - not_null
+      - name: n_obs
+        description: >
+          Nombre d'heures communes avec bitcoin sur les 7 derniers jours [J-6, J].
+          Ne compte QUE les heures où le coin ET bitcoin ont tous deux un rendement horaire
+          (return_pct de agg_hourly) non NULL.
+      - name: corr_with_btc_7d
+        description: >
+          Coefficient de corrélation linéaire de Pearson entre les rendements horaires
+          (en %) du coin et ceux de bitcoin.
+          NULL = corrélation non définie (série constante, ex. stablecoins à rendement) ou observations insuffisantes.
+        data_tests:
+          - dbt_utils.accepted_range:
+              min_value: -1.0
+              max_value: 1.0
+              inclusive: true
+
+  # ── Mart Sentiment ─────────────────────────────────────────────────────────
+  - name: mart_sentiment
+    description: >
+      Mise en regard du Fear & Greed Index quotidien avec les rendements moyens du marché.
+      Grain : 1 jour UTC (value_date).
+    columns:
+      - name: value_date
+        description: >
+          Date UTC du score de sentiment (Alternative.me) et des rendements journaliers moyens (fin de journée UTC).
+        data_tests:
+          - unique
+          - not_null
+      - name: fear_greed_value
+        description: 'Score Fear & Greed entre 0 (Extreme Fear) et 100 (Extreme Greed).'
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 100
+              inclusive: true
+      - name: value_classification
+        description: 'Label qualitatif du sentiment.'
+        data_tests:
+          - not_null
+      - name: avg_return_pct
+        description: >
+          Rendement journalier moyen exprimé en pourcentage (%) sur tous les coins
+          ayant un return_pct non NULL le jour J.
+      - name: avg_return_pct_next_day
+        description: >
+          Rendement journalier moyen exprimé en pourcentage (%) du lendemain (J+1).
+          NULL si les données du lendemain ne sont pas encore disponibles.
+      - name: n_obs
+        description: >
+          Nombre de cryptomonnaies prises en compte dans avg_return_pct.
+          Ne compte QUE les coins ayant un rendement journalier (return_pct) non NULL.
+
+  # ── Mart Anomalies ─────────────────────────────────────────────────────────
+  - name: mart_anomalies
+    description: >
+      Vue sur la table ml.anomaly_scores (gérée par ml/init_tables.py et Phase 5).
+      Recréée en vue sans affecter les données sous-jacentes.
+      Grain : 1 coin x 1 relevé (coin_id + last_updated).
+    columns:
+      - name: coin_id
+        description: 'Identifiant CoinGecko du coin scoré.'
+      - name: last_updated
+        description: 'Timestamp UTC du relevé analysé.'
+      - name: zscore_return
+        description: 'Z-score du rendement sur fenêtre glissante 24h.'
+      - name: zscore_volume
+        description: 'Z-score du volume sur fenêtre glissante 24h.'
+      - name: is_anomaly
+        description: 'TRUE si le relevé est classé comme anomalie.'
+      - name: model_name
+        description: 'Nom du modèle ayant produit le score.'
+      - name: scored_at
+        description: 'Timestamp UTC du calcul.'
+
+  - name: mart_anomaly_events
+    description: >
+      Evenements d anomalies agregés par creneau de 15 minutes (time_bucket) et par modele ML.
+      Exclut les stablecoins (reference.stablecoins) pour diagnostiquer les mouvements systemiques.
+      Grain : bucket_time (creneau 15 min) x model_name.
+    columns:
+      - name: bucket_time
+        description: "Debut du creneau glissant de 15 minutes UTC (time_bucket)."
+        data_tests:
+          - not_null
+      - name: model_name
+        description: "Nom du modele ML ayant produit les scores (ex: zscore_v2, iforest_v2)."
+        data_tests:
+          - not_null
+      - name: total_non_stable_coins
+        description: "Nombre de coins non-stablecoins distincts avec un score non-NULL au creneau."
+        data_tests:
+          - not_null
+      - name: anomalies_count
+        description: "Nombre de coins non-stables avec is_anomaly = TRUE au creneau."
+        data_tests:
+          - not_null
+      - name: anomaly_ratio
+        description: "Ratio anomalies_count / total_non_stable_coins."
+        data_tests:
+          - dbt_utils.accepted_range:
+              min_value: 0.0
+              max_value: 1.0
+              inclusive: true
+      - name: is_systemic
+        description: "TRUE si ratio >= 0.30 et total_non_stable_coins >= 20. NULL si < 20 coins."
+        data_tests:
+          - accepted_values:
+              values: [true, false]
+              quote: false
+      - name: event_label
+        description: "Libelle synthetique de evenement (Choc systemique ou Anomalies isolees)."
+        data_tests:
+          - not_null
+      - name: scored_at
+        description: "Timestamp UTC maximal du scoring ML pour ce creneau."
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - bucket_time
+            - model_name
